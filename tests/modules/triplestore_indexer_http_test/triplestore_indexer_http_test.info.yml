@@ -1,0 +1,5 @@
+name: 'Triplestore Indexer HTTP test'
+type: module
+description: 'Answers the HTTP requests of Triplestore Indexer with scripted responses in tests.'
+core_version_requirement: ^10 || ^11
+package: Testing

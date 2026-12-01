@@ -1,0 +1,6 @@
+services:
+  triplestore_indexer_http_test.middleware:
+    class: Drupal\triplestore_indexer_http_test\ScriptedResponseMiddleware
+    arguments: ['@state']
+    tags:
+      - { name: http_client_middleware }

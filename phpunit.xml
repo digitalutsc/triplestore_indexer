@@ -49,10 +49,10 @@ efox" -->
   <testsuites>
     <!-- <testsuite name="unit">
       <directory>../modules/contrib/triplestore_indexer/tests/src/Unit</directory>
-    </testsuite>
+    </testsuite> -->
     <testsuite name="kernel">
       <directory>../modules/contrib/triplestore_indexer/tests/src/Kernel</directory>
-    </testsuite> -->
+    </testsuite>
     <testsuite name="functional">
       <directory>../modules/contrib/triplestore_indexer/tests/src/Functional</directory>
     </testsuite>
