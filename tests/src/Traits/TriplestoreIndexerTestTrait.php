@@ -2,6 +2,7 @@
 
 namespace Drupal\Tests\triplestore_indexer\Traits;
 
+use Drupal\Core\Logger\RfcLogLevel;
 use Drupal\triplestore_indexer_http_test\ScriptedResponseMiddleware;
 
 /**
@@ -105,6 +106,56 @@ trait TriplestoreIndexerTestTrait {
    */
   protected function clearJobs(): void {
     \Drupal::database()->delete('advancedqueue')->execute();
+  }
+
+  /**
+   * Maps the article author to schema:author, as sites map it.
+   *
+   * The author then appears in an article's JSON-LD graph as a component
+   * of its own.
+   */
+  protected function mapArticleAuthor(): void {
+    rdf_get_mapping('node', 'article')
+      ->setBundleMapping(['types' => ['schema:Article']])
+      ->setFieldMapping('uid', [
+        'properties' => ['schema:author'],
+        'mapping_type' => 'rel',
+      ])
+      ->save();
+  }
+
+  /**
+   * Makes building any JSON-LD fail, or work again.
+   *
+   * @param string|null $message
+   *   The message of the exception building JSON-LD throws; NULL to stop.
+   */
+  protected function breakJsonld(?string $message): void {
+    \Drupal::state()->set('triplestore_indexer_http_test.jsonld_error', $message);
+  }
+
+  /**
+   * Returns the warnings logged on the triplestore_indexer channel.
+   *
+   * Needs the dblog module.
+   *
+   * @return string[]
+   *   The messages, with their placeholders replaced.
+   */
+  protected function loggedWarnings(): array {
+    $rows = \Drupal::database()->select('watchdog', 'w')
+      ->fields('w', ['message', 'variables'])
+      ->condition('type', 'triplestore_indexer')
+      ->condition('severity', RfcLogLevel::WARNING)
+      ->orderBy('wid')
+      ->execute()
+      ->fetchAll();
+    $messages = [];
+    foreach ($rows as $row) {
+      $variables = unserialize($row->variables, ['allowed_classes' => FALSE]);
+      $messages[] = strtr($row->message, is_array($variables) ? $variables : []);
+    }
+    return $messages;
   }
 
 }

@@ -106,48 +106,15 @@ class JobCreationTest extends TriplestoreIndexerKernelTestBase {
   }
 
   /**
-   * Deleting a node queues a delete job with its associated components.
-   */
-  public function testDeleteNodeQueuesComponents(): void {
-    $term = $this->createTerm();
-    $node = $this->createNode();
-    $this->configureIndexer();
-    $node_uri = self::BASE_URL . '/node/' . $node->id() . '?_format=jsonld';
-    $user_uri = self::BASE_URL . '/user/1?_format=jsonld';
-    $term_uri = self::BASE_URL . '/taxonomy/term/' . $term->id() . '?_format=jsonld';
-    $this->scriptResponses([
-      '/node/' . $node->id() . '?_format=jsonld' => [
-        'body' => $this->jsonld([$node_uri, $user_uri, $term_uri]),
-      ],
-    ]);
-
-    $node->delete();
-
-    $jobs = $this->queuedJobs();
-    $this->assertCount(1, $jobs);
-    $this->assertEquals([
-      'nid' => $node->id(),
-      'type' => 'node',
-      'action' => 'delete',
-      'max_tries' => 5,
-      'retry_delay' => 100,
-      'others' => [$user_uri, $term_uri],
-    ], $jobs[0]['payload']);
-    $requests = $this->getScriptedRequests();
-    $this->assertCount(1, $requests);
-    $this->assertSame('GET', $requests[0]['method']);
-    $this->assertSame($node_uri, $requests[0]['uri']);
-  }
-
-  /**
    * A node whose graph holds only itself is deleted without "others".
+   *
+   * Without an RDF mapping, a node's JSON-LD names only the node. It is
+   * built without a request; see DeleteComponentsTest for the components.
    */
   public function testDeleteNodeWithoutComponents(): void {
     $node = $this->createNode();
     $this->configureIndexer();
-    $this->scriptResponses([
-      '_format=jsonld' => ['body' => $this->jsonld(['node'])],
-    ]);
+    $this->scriptResponses(['_format=jsonld' => ['status' => 403]]);
 
     $node->delete();
 
@@ -155,53 +122,29 @@ class JobCreationTest extends TriplestoreIndexerKernelTestBase {
     $this->assertCount(1, $jobs);
     $this->assertSame('delete', $jobs[0]['payload']['action']);
     $this->assertArrayNotHasKey('others', $jobs[0]['payload']);
+    $this->assertSame([], $this->getScriptedRequests());
   }
 
   /**
-   * Deleting a term queues a delete job with its owl:sameAs references.
+   * A term without owl:sameAs links is deleted without "others".
    */
-  public function testDeleteTermQueuesSameAs(): void {
-    $term = $this->createTerm();
+  public function testDeleteTermWithoutComponents(): void {
     $this->configureIndexer();
+    $this->scriptResponses(['_format=jsonld' => ['status' => 403]]);
 
-    // Without an owl namespace, the term's JSON-LD isn't fetched.
-    $this->scriptResponses(['_format=jsonld' => ['body' => $this->jsonld([])]]);
+    // With or without an owl namespace.
     $this->createTerm()->delete();
-    $this->assertSame([], $this->getScriptedRequests());
-    $this->assertArrayNotHasKey('others', $this->queuedJobs()[0]['payload']);
-    $this->clearJobs();
-
     $this->config('jsonld.settings')->set('rdf_namespaces', [
       ['prefix' => 'owl', 'namespace' => 'http://www.w3.org/2002/07/owl#'],
     ])->save();
-    $term_uri = self::BASE_URL . '/taxonomy/term/' . $term->id() . '?_format=jsonld';
-    $this->scriptResponses([
-      '_format=jsonld' => [
-        'body' => $this->jsonld([$term_uri], [
-          'http://www.w3.org/2002/07/owl#sameAs' => [
-            ['@id' => 'http://id.loc.gov/authorities/subjects/sh1'],
-            ['@id' => 'http://vocab.getty.edu/aat/2'],
-          ],
-        ]),
-      ],
-    ]);
-
-    $term->delete();
+    $this->createTerm()->delete();
 
     $jobs = $this->queuedJobs();
-    $this->assertCount(1, $jobs);
-    $this->assertEquals([
-      'nid' => $term->id(),
-      'type' => 'taxonomy_term',
-      'action' => 'delete',
-      'max_tries' => 5,
-      'retry_delay' => 100,
-      'others' => [
-        'http://id.loc.gov/authorities/subjects/sh1',
-        'http://vocab.getty.edu/aat/2',
-      ],
-    ], $jobs[0]['payload']);
-    $this->assertSame($term_uri, $this->getScriptedRequests()[0]['uri']);
+    $this->assertCount(4, $jobs);
+    $this->assertSame(['insert', 'delete', 'insert', 'delete'], array_map(fn($job) => $job['payload']['action'], $jobs));
+    $this->assertArrayNotHasKey('others', $jobs[1]['payload']);
+    $this->assertArrayNotHasKey('others', $jobs[3]['payload']);
+    $this->assertSame([], $this->getScriptedRequests());
   }
 
   /**

@@ -4,18 +4,26 @@ namespace Drupal\Tests\triplestore_indexer\Functional;
 
 use Drupal\node\Entity\Node;
 use Drupal\node\NodeInterface;
+use Drupal\rest\Entity\RestResourceConfig;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
- * Tests the check the module adds to node delete forms.
+ * Tests deleting nodes with their delete form.
  *
- * Before a node is deleted, the module reads its JSON-LD the way the delete
- * job will, and keeps the node when that fails.
+ * Anyone allowed to delete a node can delete it, published or not, whatever
+ * the triplestore settings. The delete job's other components come from the
+ * node's JSON-LD, built inside Drupal: no request to the site, no stored
+ * password.
  *
  * @group triplestore_indexer
  */
 #[RunTestsInSeparateProcesses]
 class NodeDeleteFormTest extends TriplestoreIndexerBrowserTestBase {
+
+  /**
+   * {@inheritdoc}
+   */
+  protected static $modules = ['dblog', 'rest'];
 
   /**
    * The editor deleting nodes.
@@ -29,18 +37,20 @@ class NodeDeleteFormTest extends TriplestoreIndexerBrowserTestBase {
    */
   protected function setUp(): void {
     parent::setUp();
+    $this->mapArticleAuthor();
     $this->editor = $this->drupalCreateUser(['bypass node access']);
     $this->drupalLogin($this->editor);
   }
 
   /**
-   * Creates a node.
+   * Creates a node by the editor.
    */
   protected function createArticle(bool $published = TRUE): NodeInterface {
     $node = Node::create([
       'type' => 'article',
       'title' => $this->randomMachineName(),
       'status' => $published,
+      'uid' => $this->editor->id(),
     ]);
     $node->save();
     return $node;
@@ -52,6 +62,8 @@ class NodeDeleteFormTest extends TriplestoreIndexerBrowserTestBase {
   protected function deleteWithForm(NodeInterface $node): void {
     $this->drupalGet('node/' . $node->id() . '/delete');
     $this->submitForm([], 'Delete');
+    $error = $this->getSession()->getPage()->find('css', '[aria-label="Error message"]');
+    $this->assertNull($error, 'The delete was refused: ' . $error?->getText());
   }
 
   /**
@@ -60,6 +72,38 @@ class NodeDeleteFormTest extends TriplestoreIndexerBrowserTestBase {
   protected function assertNodeExists(NodeInterface $node, bool $exists): void {
     $this->container->get('entity_type.manager')->getStorage('node')->resetCache();
     $this->assertSame($exists, Node::load($node->id()) !== NULL);
+  }
+
+  /**
+   * Returns the JSON-LD URI of the editor.
+   */
+  protected function editorUri(): string {
+    return $this->baseUrl . '/user/' . $this->editor->id() . '?_format=jsonld';
+  }
+
+  /**
+   * Asserts the one queued job and clears the queue.
+   *
+   * @param \Drupal\node\NodeInterface $node
+   *   The deleted node.
+   * @param string[]|null $others
+   *   The expected other components, NULL when there should be none.
+   */
+  protected function assertDeleteJob(NodeInterface $node, ?array $others): void {
+    $jobs = $this->queuedJobs();
+    $this->assertCount(1, $jobs);
+    $expected = [
+      'nid' => $node->id(),
+      'type' => 'node',
+      'action' => 'delete',
+      'max_tries' => 5,
+      'retry_delay' => 100,
+    ];
+    if ($others !== NULL) {
+      $expected['others'] = $others;
+    }
+    $this->assertEquals($expected, $jobs[0]['payload']);
+    $this->clearJobs();
   }
 
   /**
@@ -82,101 +126,104 @@ class NodeDeleteFormTest extends TriplestoreIndexerBrowserTestBase {
   }
 
   /**
-   * A readable node is deleted and a delete job is queued.
+   * The job's components are those of the node's ?_format=jsonld page.
    */
-  public function testDeleteQueuesJob(): void {
+  public function testComponentsMatchJsonldRoute(): void {
+    // The route as sites have it: JSON-LD for logged-in users.
+    RestResourceConfig::load('entity.node')?->delete();
+    RestResourceConfig::create([
+      'id' => 'entity.node',
+      'plugin_id' => 'entity:node',
+      'granularity' => 'resource',
+      'configuration' => [
+        'methods' => ['GET'],
+        'formats' => ['jsonld'],
+        'authentication' => ['cookie'],
+      ],
+    ])->save();
+    $this->container->get('router.builder')->rebuild();
     $this->configureIndexer();
     $node = $this->createArticle();
     $this->clearJobs();
-    $base_url = $this->baseUrl;
-    $node_uri = $base_url . '/node/' . $node->id() . '?_format=jsonld';
-    $user_uri = $base_url . '/user/' . $this->editor->id() . '?_format=jsonld';
-    $this->scriptResponses([
-      '_format=jsonld' => ['body' => $this->jsonld([$node_uri, $user_uri])],
-    ]);
 
+    // What the module used to request before deleting the node.
+    $this->scriptResponses([]);
+    $graph = json_decode($this->drupalGet('node/' . $node->id(), [
+      'query' => ['_format' => 'jsonld'],
+    ]), TRUE)['@graph'];
+    $this->assertSession()->statusCodeEquals(200);
+    $route_others = array_slice(array_column($graph, '@id'), 1);
+    $this->assertSame([$this->editorUri()], $route_others);
+
+    // No request is needed any more.
+    $this->scriptResponses(['_format=jsonld' => ['status' => 403]]);
     $this->deleteWithForm($node);
 
     $this->assertSession()->pageTextContains('has been deleted');
     $this->assertNodeExists($node, FALSE);
-    // Once by the form check, once to find the components to delete.
-    $this->assertSame([$node_uri, $node_uri], array_column($this->getScriptedRequests(), 'uri'));
-    $jobs = $this->queuedJobs();
-    $this->assertCount(1, $jobs);
-    $this->assertEquals([
-      'nid' => $node->id(),
-      'type' => 'node',
-      'action' => 'delete',
-      'max_tries' => 5,
-      'retry_delay' => 100,
-      'others' => [$user_uri],
-    ], $jobs[0]['payload']);
+    $this->assertDeleteJob($node, $route_others);
+    $this->assertSame([], $this->getScriptedRequests());
   }
 
   /**
-   * A node whose JSON-LD is forbidden is kept, with a pointer to settings.
+   * Unpublished and published nodes are deleted whatever the auth settings.
+   *
+   * No password is stored, as on the sites using Basic Authentication or
+   * JWT whose settings hold "admin_password: null".
    */
-  public function testForbiddenJsonld(): void {
-    $this->configureIndexer();
-    $node = $this->createArticle();
+  public function testDeleteWithoutPassword(): void {
     $this->scriptResponses(['_format=jsonld' => ['status' => 403]]);
+    foreach ([
+      ['method_of_auth' => '-1'],
+      ['method_of_auth' => 'digest', 'admin_username' => 'indexer', 'admin_password' => NULL],
+      ['method_of_auth' => 'jwt', 'jwt_token' => 'abc.def', 'admin_password' => NULL],
+    ] as $settings) {
+      $this->configureIndexer($settings);
+      foreach ([FALSE, TRUE] as $published) {
+        $node = $this->createArticle($published);
+        $this->clearJobs();
 
-    $this->deleteWithForm($node);
+        $this->deleteWithForm($node);
 
-    $this->assertSession()->pageTextContains('Access Control is in place for this item. Click here to add authentication to Triplestore Indexer in order to proceed deletion.');
-    $this->assertSession()->linkByHrefExists('admin/config/triplestore_indexer/configuration');
-    $this->assertNodeExists($node, TRUE);
+        $this->assertSession()->pageTextContains('has been deleted');
+        $this->assertNodeExists($node, FALSE);
+        $this->assertDeleteJob($node, [$this->editorUri()]);
+      }
+    }
+    $this->assertSame([], $this->getScriptedRequests());
   }
 
   /**
-   * A node whose JSON-LD can't be fetched at all is kept, with the error.
+   * A node is deleted while its JSON-LD can be neither fetched nor built.
    */
-  public function testUnreachableJsonld(): void {
-    $this->configureIndexer();
-    $node = $this->createArticle();
+  public function testJsonldNotAvailable(): void {
+    $this->configureIndexer(['method_of_auth' => 'jwt', 'jwt_token' => 'abc']);
     $this->scriptResponses([
       '_format=jsonld' => [
         'errno' => 7,
         'message' => 'cURL error 7: Failed to connect to the site',
       ],
     ]);
+    $this->breakJsonld('Normalizer failed');
+    $published = $this->createArticle();
+    $unpublished = $this->createArticle(FALSE);
+    $this->clearJobs();
 
-    $this->deleteWithForm($node);
-
-    $this->assertSession()->statusCodeEquals(200);
-    $this->assertSession()->pageTextContains('An error occurred: cURL error 7: Failed to connect to the site');
-    $this->assertNodeExists($node, TRUE);
-
-    $this->scriptResponses(['_format=jsonld' => ['status' => 503, 'body' => 'Down']]);
-    $this->deleteWithForm($node);
-    $this->assertSession()->pageTextContains('An error occurred: Server error');
-    $this->assertNodeExists($node, TRUE);
-  }
-
-  /**
-   * Unpublished nodes are read with the configured password.
-   */
-  public function testUnpublishedNode(): void {
-    $this->configureIndexer();
-    $node = $this->createArticle(FALSE);
-    $this->scriptResponses(['_format=jsonld' => ['body' => $this->jsonld(['node'])]]);
-
-    $this->deleteWithForm($node);
-    $this->assertSession()->pageTextContains('Unable to authenticate for unpublished content deletion. Admin password not configured in triplestore settings.');
-    $this->assertNodeExists($node, TRUE);
-    $this->assertSame([], $this->getScriptedRequests());
-
-    $this->configureIndexer([
-      'method_of_auth' => 'digest',
-      'admin_username' => 'indexer',
-      'admin_password' => base64_encode('pw'),
-    ]);
-    $this->deleteWithForm($node);
+    $this->deleteWithForm($published);
     $this->assertSession()->pageTextContains('has been deleted');
-    $this->assertNodeExists($node, FALSE);
-    $requests = $this->getScriptedRequests();
-    $this->assertSame([$this->editor->getAccountName(), 'pw'], $requests[0]['auth']);
-    $this->assertSame(['indexer', 'pw'], $requests[1]['auth']);
+    $this->assertNodeExists($published, FALSE);
+    $this->assertDeleteJob($published, NULL);
+
+    $this->deleteWithForm($unpublished);
+    $this->assertSession()->pageTextContains('has been deleted');
+    $this->assertNodeExists($unpublished, FALSE);
+    $this->assertDeleteJob($unpublished, NULL);
+
+    $warning = 'The triplestore delete job for node %d was queued without the other components of its JSON-LD (Normalizer failed).';
+    $this->assertSame([
+      sprintf($warning, $published->id()),
+      sprintf($warning, $unpublished->id()),
+    ], $this->loggedWarnings());
   }
 
 }

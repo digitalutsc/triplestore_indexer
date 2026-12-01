@@ -2,6 +2,7 @@
 
 namespace Drupal\Tests\triplestore_indexer\Kernel;
 
+use Drupal\Core\Session\AnonymousUserSession;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
@@ -61,11 +62,34 @@ class IndexingServiceTest extends TriplestoreIndexerKernelTestBase {
   }
 
   /**
+   * JSON-LD is built inside Drupal, for unpublished content too.
+   */
+  public function testJsonldBuiltWithoutRequest(): void {
+    $this->mapArticleAuthor();
+    $this->configureIndexer(['method_of_auth' => 'jwt', 'jwt_token' => 'abc']);
+    $this->scriptResponses(['_format=jsonld' => ['status' => 403]]);
+    $node = $this->createNode(['status' => FALSE]);
+    $base_url = \Drupal::request()->getSchemeAndHttpHost();
+    // As anonymous, who can't view the node.
+    $this->setCurrentUser(new AnonymousUserSession());
+
+    $graph = json_decode($this->service->getJsonld($node), TRUE)['@graph'];
+
+    $this->assertSame([
+      $base_url . '/node/' . $node->id() . '?_format=jsonld',
+      $base_url . '/user/' . $node->getOwnerId() . '?_format=jsonld',
+    ], array_column($graph, '@id'));
+    $this->assertSame(['http://schema.org/Article'], $graph[0]['@type']);
+    $this->assertSame([], $this->getScriptedRequests());
+  }
+
+  /**
    * A node's other components are every graph entry after the node.
    */
   public function testOtherComponentsOfNode(): void {
+    $service = new RecordingIndexingService();
     $term = $this->createTerm();
-    $this->configureIndexer(['method_of_auth' => 'jwt', 'jwt_token' => 'abc']);
+    $node = $this->createNode();
     $ids = [
       self::BASE_URL . '/node/8?_format=jsonld',
       self::BASE_URL . '/user/2?_format=jsonld',
@@ -73,50 +97,60 @@ class IndexingServiceTest extends TriplestoreIndexerKernelTestBase {
       self::BASE_URL . '/taxonomy/term/' . $term->id(),
       'http://purl.org/coar/resource_type/c_c513',
     ];
-    $this->scriptResponses(['/node/8?_format=jsonld' => ['body' => $this->jsonld($ids)]]);
+    $service->jsonld = $this->jsonld($ids);
 
-    $others = $this->service->getOtherConmponentAssocNode(['nid' => 8, 'type' => 'node']);
+    // The node is given, or loaded from the payload.
+    $payload = ['nid' => $node->id(), 'type' => 'node'];
+    $this->assertSame(array_slice($ids, 1), $service->getOtherConmponentAssocNode($payload, $node));
+    $this->assertSame(array_slice($ids, 1), $service->getOtherConmponentAssocNode($payload));
+    $this->assertSame([
+      ['jsonld', 'node:' . $node->id()],
+      ['jsonld', 'node:' . $node->id()],
+    ], $service->calls);
 
-    $this->assertSame(array_slice($ids, 1), $others);
-    $this->assertSame('Bearer abc', $this->getScriptedRequests()[0]['authorization']);
+    $service->jsonld = $this->jsonld([$ids[0]]);
+    $this->assertSame([], $service->getOtherConmponentAssocNode($payload));
 
-    $this->scriptResponses(['/node/8?_format=jsonld' => ['body' => $this->jsonld([$ids[0]])]]);
-    $this->assertSame([], $this->service->getOtherConmponentAssocNode(['nid' => 8, 'type' => 'node']));
+    // A node that doesn't exist has none.
+    $service->calls = [];
+    $this->assertSame([], $service->getOtherConmponentAssocNode(['nid' => 99, 'type' => 'node']));
+    $this->assertSame([], $service->calls);
   }
 
   /**
    * A term's other components are its owl:sameAs references.
    */
   public function testOtherComponentsOfTerm(): void {
-    $payload = ['nid' => 6, 'type' => 'taxonomy_term'];
-    $this->configureIndexer([
-      'method_of_auth' => 'digest',
-      'admin_username' => 'indexer',
-      'admin_password' => base64_encode('pw'),
-    ]);
-    $this->scriptResponses([
-      '/taxonomy/term/6?_format=jsonld' => [
-        'body' => $this->jsonld(['term'], [
-          'http://www.w3.org/2002/07/owl#sameAs' => [
-            ['@id' => 'http://id.loc.gov/vocabulary/1'],
-          ],
-          'http://schema.org/sameAs' => [['@id' => 'http://ignored']],
-        ]),
+    $service = new RecordingIndexingService();
+    $term = $this->createTerm();
+    $payload = ['nid' => $term->id(), 'type' => 'taxonomy_term'];
+    $service->jsonld = $this->jsonld(['term'], [
+      'http://www.w3.org/2002/07/owl#sameAs' => [
+        ['@id' => 'http://id.loc.gov/vocabulary/1'],
       ],
+      'http://schema.org/sameAs' => [['@id' => 'http://ignored']],
     ]);
 
     // Without an owl prefix in the RDF namespaces nothing is looked up.
-    $this->assertSame([], $this->service->getOtherComponentAssocTaxonomyTerm($payload));
-    $this->assertSame([], $this->getScriptedRequests());
+    $this->assertSame([], $service->getOtherComponentAssocTaxonomyTerm($payload, $term));
+    $this->assertSame([], $service->calls);
 
     $this->config('jsonld.settings')->set('rdf_namespaces', [
       ['prefix' => 'owl', 'namespace' => 'http://www.w3.org/2002/07/owl#'],
     ])->save();
     $this->assertSame(
       ['http://id.loc.gov/vocabulary/1'],
-      $this->service->getOtherComponentAssocTaxonomyTerm($payload)
+      $service->getOtherComponentAssocTaxonomyTerm($payload, $term)
     );
-    $this->assertSame(['indexer', 'pw'], $this->getScriptedRequests()[0]['auth']);
+    $this->assertSame(
+      ['http://id.loc.gov/vocabulary/1'],
+      $service->getOtherComponentAssocTaxonomyTerm($payload)
+    );
+    $this->assertSame([
+      ['jsonld', 'taxonomy_term:' . $term->id()],
+      ['jsonld', 'taxonomy_term:' . $term->id()],
+    ], $service->calls);
+    $this->assertSame([], $service->getOtherComponentAssocTaxonomyTerm(['nid' => 99] + $payload));
   }
 
   /**

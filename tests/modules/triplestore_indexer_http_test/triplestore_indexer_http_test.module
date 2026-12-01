@@ -1,0 +1,22 @@
+<?php
+
+/**
+ * @file
+ * Hooks of the Triplestore Indexer HTTP test module.
+ */
+
+use Drupal\Core\Entity\EntityInterface;
+
+/**
+ * Implements hook_jsonld_alter_normalized_array().
+ *
+ * Makes building any JSON-LD fail while the state key
+ * "triplestore_indexer_http_test.jsonld_error" holds a message.
+ */
+function triplestore_indexer_http_test_jsonld_alter_normalized_array(EntityInterface $entity, array &$normalized, array $context) {
+  \Drupal::state()->resetCache();
+  $message = \Drupal::state()->get('triplestore_indexer_http_test.jsonld_error');
+  if ($message) {
+    throw new \RuntimeException($message);
+  }
+}
