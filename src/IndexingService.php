@@ -44,6 +44,27 @@ class IndexingService implements TripleStoreIndexingInterface {
   }
 
   /**
+   * Parses a triplestore answer.
+   *
+   * @param mixed $response
+   *   The answer of post() or delete(): a string, or FALSE when the request
+   *   failed.
+   *
+   * @return \SimpleXMLElement|false
+   *   The answer's XML, or FALSE when it isn't XML.
+   */
+  public static function parseResponse($response) {
+    if (!is_string($response) || $response === '') {
+      return FALSE;
+    }
+    $use_errors = libxml_use_internal_errors(TRUE);
+    $result = simplexml_load_string($response);
+    libxml_clear_errors();
+    libxml_use_internal_errors($use_errors);
+    return $result;
+  }
+
+  /**
    * Load other data associated with a node s.t author, taxonomy terms.
    */
   public function getOtherConmponentAssocNode(array $payload) {
@@ -186,8 +207,8 @@ class IndexingService implements TripleStoreIndexingInterface {
     $response = $this->delete($urijld);
 
     // Check ?s may be insert with uri with ?_format=jsonld.
-    $result = simplexml_load_string($response);
-    if ($result['modified'] <= 0) {
+    $result = static::parseResponse($response);
+    if (!$result || $result['modified'] <= 0) {
       $uri = "<$base_url/$type/$nid>";
       $response = $this->delete($uri);
     }
