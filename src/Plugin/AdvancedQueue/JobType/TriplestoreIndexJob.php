@@ -62,7 +62,7 @@ class TriplestoreIndexJob extends JobTypeBase {
           }
 
           // Delete terms and author associated with the deleting node.
-          if (is_array($payload['others'])) {
+          if (is_array($payload['others'] ?? NULL)) {
             foreach ($payload['others'] as $ouri) {
               if (isset($ouri)) {
                 $response = $service->delete("<$ouri>");
