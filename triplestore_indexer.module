@@ -339,8 +339,7 @@ function queue_process(EntityInterface $entity, $action) {
           'max_tries' => $config->get("aqj_max_retries"),
           'retry_delay' => $config->get("aqj_retry_delay"),
         ];
-        $service = \Drupal::service('triplestore_indexer.indexing');
-        $others = $service->getOtherConmponentAssocNode($payload);
+        $others = _triplestore_indexer_other_components($entity, $payload);
         if (is_array($others) && count($others) > 0) {
           $payload['others'] = $others;
         }
@@ -354,8 +353,7 @@ function queue_process(EntityInterface $entity, $action) {
           'max_tries' => $config->get("aqj_max_retries"),
           'retry_delay' => $config->get("aqj_retry_delay"),
         ];
-        $service = \Drupal::service('triplestore_indexer.indexing');
-        $others = $service->getOtherComponentAssocTaxonomyTerm($payload);
+        $others = _triplestore_indexer_other_components($entity, $payload);
         if (is_array($others) && count($others) > 0) {
           $payload['others'] = $others;
         }
@@ -391,6 +389,39 @@ function queue_process(EntityInterface $entity, $action) {
       }
       $q->enqueueJob($job);
     }
+  }
+}
+
+/**
+ * Returns the other components to delete with a node or term.
+ *
+ * Deleting never fails because of the triplestore: when the components
+ * can't be determined, a warning is logged and the delete job goes without
+ * them (it still removes the entity's own triples).
+ *
+ * @param \Drupal\Core\Entity\EntityInterface $entity
+ *   The node or term being deleted.
+ * @param array $payload
+ *   The delete job's payload.
+ *
+ * @return string[]
+ *   The @id of each component; empty when there are none or on failure.
+ */
+function _triplestore_indexer_other_components(EntityInterface $entity, array $payload) {
+  $service = \Drupal::service('triplestore_indexer.indexing');
+  try {
+    if ($entity->getEntityTypeId() === 'node') {
+      return $service->getOtherConmponentAssocNode($payload, $entity);
+    }
+    return $service->getOtherComponentAssocTaxonomyTerm($payload, $entity);
+  }
+  catch (\Throwable $e) {
+    \Drupal::logger('triplestore_indexer')->warning('The triplestore delete job for @type @id was queued without the other components of its JSON-LD (@message).', [
+      '@type' => $entity->getEntityTypeId(),
+      '@id' => $entity->id(),
+      '@message' => $e->getMessage(),
+    ]);
+    return [];
   }
 }
 
