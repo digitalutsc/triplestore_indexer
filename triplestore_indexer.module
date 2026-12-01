@@ -80,6 +80,12 @@ function triplestore_indexer_node_delete_form_validate($form, FormStateInterface
   $uri = $base_url . $url . '?_format=jsonld';
   $config = \Drupal::config('triplestore_indexer.settings');
 
+  // Nothing is indexed, or removed from the triplestore, until a queue is
+  // set: queue_process() then does nothing, so there is nothing to check.
+  if (empty($config->get('advancedqueue_id'))) {
+    return;
+  }
+
   try {
     // Use current user's credentials for unpublished nodes.
     if (!$node->isPublished()) {
