@@ -374,6 +374,14 @@ function queue_process(EntityInterface $entity, $action) {
     $job = Job::create('triplestore_index_job', $payload);
     if ($job instanceof Job) {
       $q = Queue::load($config->get("advancedqueue_id"));
+      if (!$q) {
+        \Drupal::logger('triplestore_indexer')->error('The triplestore job for @type @id was not queued: the queue "@queue" does not exist.', [
+          '@type' => $entity->getEntityTypeId(),
+          '@id' => $entity->id(),
+          '@queue' => $config->get("advancedqueue_id"),
+        ]);
+        return;
+      }
       $q->enqueueJob($job);
     }
   }
