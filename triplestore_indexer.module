@@ -19,6 +19,7 @@ use Drupal\node\NodeInterface;
 use Drupal\taxonomy\Entity\Term;
 use Drupal\taxonomy\TermInterface;
 use GuzzleHttp\Exception\ClientException;
+use GuzzleHttp\Exception\RequestException;
 
 /**
  * Implements hook_help().
@@ -128,7 +129,7 @@ function triplestore_indexer_node_delete_form_validate($form, FormStateInterface
       $triplestore_url = Url::fromRoute('triplestore_indexer.triplestore_indexer_config_form')->toString();
       $form_state->setErrorByName('delete', t('Access Control is in place for this item. <a href="@url">Click here</a> to add authentication to Triplestore Indexer in order to proceed deletion.', ['@url' => $triplestore_url]));
     }
-    elseif (str_contains($e->getResponse()->getBody()->getContents(), 'getKey()')) {
+    elseif ($e instanceof RequestException && $e->hasResponse() && str_contains($e->getResponse()->getBody()->getContents(), 'getKey()')) {
       // Handling JWT key missing.
       $jwt_url = Url::fromRoute('jwt.jwt_config_form')->toString();
       $form_state->setErrorByName('delete', t('An error occurred: Your JWT Authentication Configurations are invalid! <a href="@url">Click Here</a> to configure them.', ['@url' => $jwt_url]));
