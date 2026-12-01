@@ -182,7 +182,6 @@ class IndexingService implements TripleStoreIndexingInterface {
     curl_setopt_array($curl, $opts);
 
     $response = curl_exec($curl);
-    curl_close($curl);
     return $response;
   }
 
@@ -248,7 +247,6 @@ class IndexingService implements TripleStoreIndexingInterface {
     curl_setopt_array($curl, $opts);
 
     $response = curl_exec($curl);
-    curl_close($curl);
     return $response;
   }
 

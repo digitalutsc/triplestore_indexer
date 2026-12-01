@@ -56,7 +56,7 @@ class TriplestoreQueueCommands extends DrushCommands {
     $entity_ids = [];
     if ($handle !== FALSE) {
       $row_count = 0;
-      while (($data = fgetcsv($handle)) !== FALSE) {
+      while (($data = fgetcsv($handle, NULL, ',', '"', '\\')) !== FALSE) {
         // Skip header row.
         if ($row_count === 0) {
           $row_count++;
