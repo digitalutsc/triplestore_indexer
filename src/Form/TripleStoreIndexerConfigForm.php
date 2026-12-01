@@ -212,7 +212,7 @@ class TripleStoreIndexerConfigForm extends ConfigFormBase {
       }
       else {
         $form_state->setErrorByName("server_url",
-          new FormattableMarkup('Your Server URL is not valid, please check it again. <strong>Error message:</strong> ' . $e->getMessage(), []));
+          new FormattableMarkup('Your Server URL is not valid, please check it again. <strong>Error message:</strong> @message', ['@message' => $e->getMessage()]));
       }
     }
 
@@ -220,7 +220,7 @@ class TripleStoreIndexerConfigForm extends ConfigFormBase {
     $q = Queue::load($form_state->getValues()['advancedqueue_id']);
     if (!isset($q)) {
       $form_state->setErrorByName("advancedqueue_id",
-        new FormattableMarkup('This queue\'s machine name "' . $form_state->getValues()['advancedqueue_id'] . '" is not valid, please verify it by <a href="/admin/config/system/queues">clicking here</a>.', []));
+        new FormattableMarkup('This queue\'s machine name "@queue" is not valid, please verify it by <a href="/admin/config/system/queues">clicking here</a>.', ['@queue' => $form_state->getValues()['advancedqueue_id']]));
     }
 
     // Validate JWT availability.
