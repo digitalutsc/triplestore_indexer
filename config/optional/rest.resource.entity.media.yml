@@ -2,14 +2,10 @@ langcode: en
 status: true
 dependencies:
   module:
-    - basic_auth
     - jsonld
-    - jwt
     - media
     - serialization
     - user
-  enforced:
-    module:
 id: entity.media
 plugin_id: 'entity:media'
 granularity: method

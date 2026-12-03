@@ -56,7 +56,7 @@ class TriplestoreQueueCommands extends DrushCommands {
     $entity_ids = [];
     if ($handle !== FALSE) {
       $row_count = 0;
-      while (($data = fgetcsv($handle)) !== FALSE) {
+      while (($data = fgetcsv($handle, NULL, ',', '"', '\\')) !== FALSE) {
         // Skip header row.
         if ($row_count === 0) {
           $row_count++;
@@ -111,7 +111,7 @@ class TriplestoreQueueCommands extends DrushCommands {
         }
 
         $payload = [
-          'mid' => $entity->id(),
+          'nid' => $entity->id(),
           'media_name' => $entity->getName(),
           'type' => $entity->getEntityTypeId(),
           'action' => $request,
@@ -133,7 +133,7 @@ class TriplestoreQueueCommands extends DrushCommands {
         }
 
         $payload = [
-          'tid' => $entity->id(),
+          'nid' => $entity->id(),
           'term_name' => $entity->getName(),
           'type' => $entity->getEntityTypeId(),
           'action' => $request,
@@ -176,7 +176,7 @@ class TriplestoreQueueCommands extends DrushCommands {
         }
 
         $payload = [
-          'mid' => $entity->id(),
+          'nid' => $entity->id(),
           'media_name' => $entity->getName(),
           'type' => $entity->getEntityTypeId(),
           'action' => $request,

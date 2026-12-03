@@ -4,6 +4,10 @@
 
 namespace Drupal\triplestore_indexer;
 
+use Drupal\Core\Cache\CacheableMetadata;
+use Drupal\Core\Entity\EntityInterface;
+use Drupal\serialization\Normalizer\CacheableNormalizerInterface;
+
 /**
  * Class IndexingService definition.
  */
@@ -44,41 +48,79 @@ class IndexingService implements TripleStoreIndexingInterface {
   }
 
   /**
-   * Load other data associated with a node s.t author, taxonomy terms.
+   * Parses a triplestore answer.
+   *
+   * @param mixed $response
+   *   The answer of post() or delete(): a string, or FALSE when the request
+   *   failed.
+   *
+   * @return \SimpleXMLElement|false
+   *   The answer's XML, or FALSE when it isn't XML.
    */
-  public function getOtherConmponentAssocNode(array $payload) {
-    global $base_url;
-    $nid = $payload['nid'];
-    $type = str_replace("_", "/", $payload['type']);
+  public static function parseResponse($response) {
+    if (!is_string($response) || $response === '') {
+      return FALSE;
+    }
+    $use_errors = libxml_use_internal_errors(TRUE);
+    $result = simplexml_load_string($response);
+    libxml_clear_errors();
+    libxml_use_internal_errors($use_errors);
+    return $result;
+  }
 
-    // Make GET request to any content with _format=jsonld.
-    $uri = "$base_url/$type/$nid" . '?_format=jsonld';
+  /**
+   * Builds an entity's JSON-LD inside Drupal.
+   *
+   * The same serializer and normalizers as the entity's ?_format=jsonld
+   * route, without a request to the site: no credentials are needed, it
+   * works for unpublished content, and for an entity that is being deleted.
+   * Field access is checked for the current user, as the route does.
+   *
+   * @param \Drupal\Core\Entity\EntityInterface $entity
+   *   The entity.
+   *
+   * @return string
+   *   The JSON-LD document.
+   */
+  public function getJsonld(EntityInterface $entity) {
+    return \Drupal::service('serializer')->serialize($entity, 'jsonld', [
+      CacheableNormalizerInterface::SERIALIZATION_CONTEXT_CACHEABILITY => new CacheableMetadata(),
+    ]);
+  }
 
-    // Add header if there is authentication is needed.
-    $config = \Drupal::config('triplestore_indexer.settings');
+  /**
+   * Loads the entity a payload names.
+   *
+   * @param array $payload
+   *   A job payload, with the entity ID in "nid" and its type in "type".
+   *
+   * @return \Drupal\Core\Entity\EntityInterface|null
+   *   The entity, or NULL when it doesn't exist.
+   */
+  protected function loadEntity(array $payload) {
+    return \Drupal::entityTypeManager()->getStorage($payload['type'])->load($payload['nid']);
+  }
 
-    switch ($config->get("method_of_auth")) {
-      case 'digest':
-        $headers = [
-          'auth' => [$config->get('admin_username'), base64_decode($config->get('admin_password'))],
-        ];
-        $request = \Drupal::httpClient()->get($uri, $headers);
-        break;
-
-      case 'jwt':
-        $headers = [
-          'Authorization' => 'Bearer ' . $config->get('jwt_token'),
-        ];
-        $request = \Drupal::httpClient()->get($uri, ['headers' => $headers]);
-        break;
-
-      default:
-        $request = \Drupal::httpClient()->get($uri);
-        break;
+  /**
+   * Load other data associated with a node s.t author, taxonomy terms.
+   *
+   * @param array $payload
+   *   A job payload, with the node ID in "nid".
+   * @param \Drupal\Core\Entity\EntityInterface|null $entity
+   *   The node; loaded from the payload when not given. Pass it when the
+   *   node is being deleted.
+   *
+   * @return string[]
+   *   The @id of every component of the node's JSON-LD graph but the node.
+   */
+  public function getOtherConmponentAssocNode(array $payload, ?EntityInterface $entity = NULL) {
+    $entity = $entity ?? $this->loadEntity($payload);
+    if (!$entity) {
+      return [];
     }
 
-    // Get response body.
-    $graph = ((array) json_decode($request->getBody()))['@graph'];
+    // Get the node's JSON-LD.
+    $graph = ((array) json_decode($this->getJsonld($entity)))['@graph'];
     $others = [];
     for ($i = 1; $i < count($graph); $i++) {
       $component = (array) $graph[$i];
@@ -97,32 +139,27 @@ class IndexingService implements TripleStoreIndexingInterface {
 
   /**
    * Load other data associated with a taxonomy term.
+   *
+   * @param array $payload
+   *   A job payload, with the term ID in "nid".
+   * @param \Drupal\Core\Entity\EntityInterface|null $entity
+   *   The term; loaded from the payload when not given. Pass it when the
+   *   term is being deleted.
+   *
+   * @return string[]
+   *   The @id of each owl:sameAs reference of the term.
    */
-  public function getOtherComponentAssocTaxonomyTerm(array $payload) {
+  public function getOtherComponentAssocTaxonomyTerm(array $payload, ?EntityInterface $entity = NULL) {
     $others = [];
     $rdf_namespaces = rdf_get_namespaces();
     if (isset($rdf_namespaces['owl'])) {
-      global $base_url;
-      $tid = $payload['nid'];
-      $type = str_replace("_", "/", $payload['type']);
-
-      // Make GET request to any content with _format=jsonld.
-      $uri = "$base_url/$type/$tid" . '?_format=jsonld';
-
-      // Add header if there is authentication is needed.
-      $config = \Drupal::config('triplestore_indexer.settings');
-      if ($config->get("method_of_auth") == 'digest') {
-        $headers = [
-          'auth' => [$config->get('admin_username'), base64_decode($config->get('admin_password'))],
-        ];
-        $request = \Drupal::httpClient()->get($uri, $headers);
-      }
-      else {
-        $request = \Drupal::httpClient()->get($uri);
+      $entity = $entity ?? $this->loadEntity($payload);
+      if (!$entity) {
+        return [];
       }
 
-      // Get response body.
-      $data = json_decode($request->getBody(), TRUE)['@graph'][0];
+      // Get the term's JSON-LD.
+      $data = json_decode($this->getJsonld($entity), TRUE)['@graph'][0];
 
       // Append the id referenced by the owl:sameAs property.
       $sameAsProperty = $rdf_namespaces['owl'] . 'sameAs';
@@ -161,7 +198,6 @@ class IndexingService implements TripleStoreIndexingInterface {
     curl_setopt_array($curl, $opts);
 
     $response = curl_exec($curl);
-    curl_close($curl);
     return $response;
   }
 
@@ -186,8 +222,8 @@ class IndexingService implements TripleStoreIndexingInterface {
     $response = $this->delete($urijld);
 
     // Check ?s may be insert with uri with ?_format=jsonld.
-    $result = simplexml_load_string($response);
-    if ($result['modified'] <= 0) {
+    $result = static::parseResponse($response);
+    if (!$result || $result['modified'] <= 0) {
       $uri = "<$base_url/$type/$nid>";
       $response = $this->delete($uri);
     }
@@ -227,7 +263,6 @@ class IndexingService implements TripleStoreIndexingInterface {
     curl_setopt_array($curl, $opts);
 
     $response = curl_exec($curl);
-    curl_close($curl);
     return $response;
   }
 

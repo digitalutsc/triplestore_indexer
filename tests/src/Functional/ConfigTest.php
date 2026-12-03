@@ -3,12 +3,14 @@
 namespace Drupal\Tests\triplestore_indexer\Functional;
 
 use Drupal\Tests\BrowserTestBase;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Simple test to ensure that main page loads with module enabled.
  *
  * @group triplestore_indexer
  */
+#[RunTestsInSeparateProcesses]
 class ConfigTest extends BrowserTestBase {
   /**
    * Modules to enable.

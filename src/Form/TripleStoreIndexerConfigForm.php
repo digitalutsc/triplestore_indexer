@@ -115,16 +115,14 @@ class TripleStoreIndexerConfigForm extends ConfigFormBase {
           break;
 
         case 'jwt':
-          $jwt_key = \Drupal::config('jwt.config')->get('key_id');
-          $key_repository = \Drupal::service('key.repository');
-          $key = $key_repository->getKey($jwt_key);
+          $key = $this->getJwtKey();
           if (\Drupal::hasService('jwt.authentication.jwt') && $key != NULL) {
             $form['container']['triplestore-server-config']['auth-config']['jwt_available'] = [
               '#markup' => $this->t('JWT service is available.'),
             ];
           }
           else {
-            $url = Url::fromRoute('jwt.jwt_config_form')->toString();
+            $url = $this->getJwtConfigUrl();
             $form['container']['triplestore-server-config']['auth-config']['jwt_error'] = [
               '#markup' => $this->t('JWT service is not available. Please ensure you have enabled the JWT module and configured the key. <a href="@url">Click here</a> to configure JWT.', ['@url' => $url]),
             ];
@@ -214,7 +212,7 @@ class TripleStoreIndexerConfigForm extends ConfigFormBase {
       }
       else {
         $form_state->setErrorByName("server_url",
-          new FormattableMarkup('Your Server URL is not valid, please check it again. <strong>Error message:</strong> ' . $e->getMessage(), []));
+          new FormattableMarkup('Your Server URL is not valid, please check it again. <strong>Error message:</strong> @message', ['@message' => $e->getMessage()]));
       }
     }
 
@@ -222,18 +220,15 @@ class TripleStoreIndexerConfigForm extends ConfigFormBase {
     $q = Queue::load($form_state->getValues()['advancedqueue_id']);
     if (!isset($q)) {
       $form_state->setErrorByName("advancedqueue_id",
-        new FormattableMarkup('This queue\'s machine name "' . $form_state->getValues()['advancedqueue_id'] . '" is not valid, please verify it by <a href="/admin/config/system/queues">clicking here</a>.', []));
+        new FormattableMarkup('This queue\'s machine name "@queue" is not valid, please verify it by <a href="/admin/config/system/queues">clicking here</a>.', ['@queue' => $form_state->getValues()['advancedqueue_id']]));
     }
 
     // Validate JWT availability.
     if ($form_state->getValues()['select-auth-method'] === 'jwt') {
       // Use key_id from jwt module configuration to check if it is available.
-      $jwt_key = \Drupal::config('jwt.config')->get('key_id');
-      $key_repository = \Drupal::service('key.repository');
-      // Check if the key is in key repository.
-      $key = $key_repository->getKey($jwt_key);
+      $key = $this->getJwtKey();
       if (!\Drupal::hasService('jwt.authentication.jwt') || $key == NULL) {
-        $url = Url::fromRoute('jwt.jwt_config_form')->toString();
+        $url = $this->getJwtConfigUrl();
         $form_state->setErrorByName("select-auth-method",
           new FormattableMarkup('JWT service is not available. Please ensure you have enabled the JWT module and configured the key. <a href="@url">Click here</a> to configure JWT.', ['@url' => $url]));
       }
@@ -280,6 +275,32 @@ class TripleStoreIndexerConfigForm extends ConfigFormBase {
 
     parent::submitForm($form, $form_state);
 
+  }
+
+  /**
+   * Returns the key the JWT module signs tokens with.
+   *
+   * @return \Drupal\key\KeyInterface|null
+   *   The key, or NULL when the Key module or the key is missing.
+   */
+  protected function getJwtKey() {
+    if (!\Drupal::hasService('key.repository')) {
+      return NULL;
+    }
+    // Use key_id from jwt module configuration to check if it is available.
+    $jwt_key = \Drupal::config('jwt.config')->get('key_id');
+    return \Drupal::service('key.repository')->getKey($jwt_key);
+  }
+
+  /**
+   * Returns where to configure JWT: its settings, or the Extend page.
+   *
+   * @return string
+   *   The URL.
+   */
+  protected function getJwtConfigUrl() {
+    $route = \Drupal::moduleHandler()->moduleExists('jwt') ? 'jwt.jwt_config_form' : 'system.modules_list';
+    return Url::fromRoute($route)->toString();
   }
 
   /**

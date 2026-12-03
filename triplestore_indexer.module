@@ -10,15 +10,12 @@
 use Drupal\advancedqueue\Entity\Queue;
 use Drupal\advancedqueue\Job;
 use Drupal\Core\Entity\EntityInterface;
-use Drupal\Core\Form\FormStateInterface;
 use Drupal\Core\Logger\RfcLogLevel;
 use Drupal\Core\Routing\RouteMatchInterface;
-use Drupal\Core\Url;
 use Drupal\media\MediaInterface;
 use Drupal\node\NodeInterface;
 use Drupal\taxonomy\Entity\Term;
 use Drupal\taxonomy\TermInterface;
-use GuzzleHttp\Exception\ClientException;
 
 /**
  * Implements hook_help().
@@ -45,99 +42,6 @@ function triplestore_indexer_theme() {
       'render element' => 'children',
     ],
   ];
-}
-
-/**
- * Implements hook_form_alter().
- */
-function triplestore_indexer_form_alter(&$form, FormStateInterface $form_state, $form_id) {
-  // Matching the form id to node_[content_type]_delete_form.
-  // Adding validator only to the content type that is indexed.
-  if (preg_match('/^node_(.*)_delete_form$/', $form_id, $matches)) {
-    $originalId = $matches[1];
-    $entity_type_manager = \Drupal::service('entity_type.manager');
-    $content_types_list = $entity_type_manager->getStorage('node_type')->loadMultiple();
-
-    $content_types = [];
-    foreach ($content_types_list as $content_type) {
-      $content_types[] = $content_type->id();
-    }
-    if (in_array($originalId, $content_types)) {
-      $form['#validate'][] = 'triplestore_indexer_node_delete_form_validate';
-    }
-  }
-}
-
-/**
- * Validation handler for node delete forms.
- */
-function triplestore_indexer_node_delete_form_validate($form, FormStateInterface $form_state) {
-  global $base_url;
-  $node = $form_state->getFormObject()->getEntity();
-
-  $url = $node->toUrl()->toString();
-  $uri = $base_url . $url . '?_format=jsonld';
-  $config = \Drupal::config('triplestore_indexer.settings');
-
-  try {
-    // Use current user's credentials for unpublished nodes.
-    if (!$node->isPublished()) {
-      $current_user = \Drupal::currentUser();
-      $username = $current_user->getAccountName();
-
-      // Since we cannot access the user's actual password for security reasons.
-      // Throws an error if the password is unable to be retrieved.
-      if (!$config->get('admin_password')) {
-        $form_state->setErrorByName('delete', t('Unable to authenticate for unpublished content deletion. Admin password not configured in triplestore settings.'));
-        return;
-      }
-
-      $password = base64_decode($config->get('admin_password'));
-
-      $headers = [
-        'auth' => [$username, $password],
-      ];
-      \Drupal::httpClient()->get($uri, $headers);
-    }
-    else {
-      // Use configured authentication for published nodes.
-      switch ($config->get("method_of_auth")) {
-        case 'digest':
-          $headers = [
-            'auth' => [$config->get('admin_username'), base64_decode($config->get('admin_password'))],
-          ];
-          \Drupal::httpClient()->get($uri, $headers);
-          break;
-
-        case 'jwt':
-          $headers = [
-            'Authorization' => 'Bearer ' . $config->get('jwt_token'),
-          ];
-          \Drupal::httpClient()->get($uri, ['headers' => $headers]);
-          break;
-
-        default:
-          \Drupal::httpClient()->get($uri);
-          break;
-      }
-    }
-  }
-  catch (Exception $e) {
-    if ($e instanceof ClientException && $e->getCode() > 400 && $e->getCode() < 500) {
-      // Handling 4XX errors.
-      $triplestore_url = Url::fromRoute('triplestore_indexer.triplestore_indexer_config_form')->toString();
-      $form_state->setErrorByName('delete', t('Access Control is in place for this item. <a href="@url">Click here</a> to add authentication to Triplestore Indexer in order to proceed deletion.', ['@url' => $triplestore_url]));
-    }
-    elseif (str_contains($e->getResponse()->getBody()->getContents(), 'getKey()')) {
-      // Handling JWT key missing.
-      $jwt_url = Url::fromRoute('jwt.jwt_config_form')->toString();
-      $form_state->setErrorByName('delete', t('An error occurred: Your JWT Authentication Configurations are invalid! <a href="@url">Click Here</a> to configure them.', ['@url' => $jwt_url]));
-    }
-    else {
-      // General error.
-      $form_state->setErrorByName('delete', t('An error occurred: @error', ['@error' => $e->getMessage()]));
-    }
-  }
 }
 
 /**
@@ -332,8 +236,7 @@ function queue_process(EntityInterface $entity, $action) {
           'max_tries' => $config->get("aqj_max_retries"),
           'retry_delay' => $config->get("aqj_retry_delay"),
         ];
-        $service = \Drupal::service('triplestore_indexer.indexing');
-        $others = $service->getOtherConmponentAssocNode($payload);
+        $others = _triplestore_indexer_other_components($entity, $payload);
         if (is_array($others) && count($others) > 0) {
           $payload['others'] = $others;
         }
@@ -347,8 +250,7 @@ function queue_process(EntityInterface $entity, $action) {
           'max_tries' => $config->get("aqj_max_retries"),
           'retry_delay' => $config->get("aqj_retry_delay"),
         ];
-        $service = \Drupal::service('triplestore_indexer.indexing');
-        $others = $service->getOtherComponentAssocTaxonomyTerm($payload);
+        $others = _triplestore_indexer_other_components($entity, $payload);
         if (is_array($others) && count($others) > 0) {
           $payload['others'] = $others;
         }
@@ -374,8 +276,49 @@ function queue_process(EntityInterface $entity, $action) {
     $job = Job::create('triplestore_index_job', $payload);
     if ($job instanceof Job) {
       $q = Queue::load($config->get("advancedqueue_id"));
+      if (!$q) {
+        \Drupal::logger('triplestore_indexer')->error('The triplestore job for @type @id was not queued: the queue "@queue" does not exist.', [
+          '@type' => $entity->getEntityTypeId(),
+          '@id' => $entity->id(),
+          '@queue' => $config->get("advancedqueue_id"),
+        ]);
+        return;
+      }
       $q->enqueueJob($job);
     }
+  }
+}
+
+/**
+ * Returns the other components to delete with a node or term.
+ *
+ * Deleting never fails because of the triplestore: when the components
+ * can't be determined, a warning is logged and the delete job goes without
+ * them (it still removes the entity's own triples).
+ *
+ * @param \Drupal\Core\Entity\EntityInterface $entity
+ *   The node or term being deleted.
+ * @param array $payload
+ *   The delete job's payload.
+ *
+ * @return string[]
+ *   The @id of each component; empty when there are none or on failure.
+ */
+function _triplestore_indexer_other_components(EntityInterface $entity, array $payload) {
+  $service = \Drupal::service('triplestore_indexer.indexing');
+  try {
+    if ($entity->getEntityTypeId() === 'node') {
+      return $service->getOtherConmponentAssocNode($payload, $entity);
+    }
+    return $service->getOtherComponentAssocTaxonomyTerm($payload, $entity);
+  }
+  catch (\Throwable $e) {
+    \Drupal::logger('triplestore_indexer')->warning('The triplestore delete job for @type @id was queued without the other components of its JSON-LD (@message).', [
+      '@type' => $entity->getEntityTypeId(),
+      '@id' => $entity->id(),
+      '@message' => $e->getMessage(),
+    ]);
+    return [];
   }
 }
 

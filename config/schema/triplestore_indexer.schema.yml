@@ -26,3 +26,46 @@ triplestore_indexer.settings:
     advancedqueue_id:
       type: string
       label: 'Advanced Queue ID'
+    jwt_token:
+      type: string
+      label: 'JWT token'
+
+reaction.plugin.triplestore_index_reaction:
+  type: reaction.plugin
+  label: 'Triplestore Index Reaction'
+  mapping:
+    actions:
+      type: string
+      label: 'Triplestore action'
+
+reaction.plugin.triplestore_delete_reaction:
+  type: reaction.plugin
+  label: 'Triplestore Delete Reaction'
+  mapping:
+    actions:
+      type: string
+      label: 'Triplestore action'
+
+action.configuration.index_node_to_triplestore_advancedqueue:
+  type: action_configuration_default
+  label: 'Index node to Triplestore configuration'
+
+action.configuration.delete_node_in_triplestore_advancedqueue:
+  type: action_configuration_default
+  label: 'Delete node in Triplestore configuration'
+
+action.configuration.index_media_to_triplestore_advancedqueue:
+  type: action_configuration_default
+  label: 'Index media to Triplestore configuration'
+
+action.configuration.delete_media_in_triplestore_advancedqueue:
+  type: action_configuration_default
+  label: 'Delete media in Triplestore configuration'
+
+action.configuration.index_taxonomy_term_to_triplestore_advancedqueue:
+  type: action_configuration_default
+  label: 'Index taxonomy term to Triplestore configuration'
+
+action.configuration.delete_taxonomy_term_in_triplestore_advancedqueue:
+  type: action_configuration_default
+  label: 'Delete taxonomy term in Triplestore configuration'

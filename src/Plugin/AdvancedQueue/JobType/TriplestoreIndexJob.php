@@ -5,6 +5,7 @@ namespace Drupal\triplestore_indexer\Plugin\AdvancedQueue\JobType;
 use Drupal\advancedqueue\Job;
 use Drupal\advancedqueue\JobResult;
 use Drupal\advancedqueue\Plugin\AdvancedQueue\JobType\JobTypeBase;
+use Drupal\triplestore_indexer\IndexingService;
 
 /**
  * Advanced Queue Job definition.
@@ -35,14 +36,14 @@ class TriplestoreIndexJob extends JobTypeBase {
           // For insert.
           $data = $service->serialization($payload);
           $response = $service->post($data);
-          $result = simplexml_load_string($response);
+          $result = IndexingService::parseResponse($response);
           break;
 
         case "update":
           // For update.
           $data = $service->serialization($payload);
           $response = $service->put($payload, $data);
-          $result = simplexml_load_string($response);
+          $result = IndexingService::parseResponse($response);
           break;
 
         case "delete":
@@ -53,16 +54,16 @@ class TriplestoreIndexJob extends JobTypeBase {
 
           $urijld = "<$base_url/$type/$nid" . '?_format=jsonld>';
           $response = $service->delete($urijld);
-          $result = simplexml_load_string($response);
+          $result = IndexingService::parseResponse($response);
 
-          if ($result['modified'] <= 0) {
+          if (!$result || $result['modified'] <= 0) {
             $uri = "<$base_url/$type/$nid" . '>';
             $response = $service->delete($uri);
-            $result = simplexml_load_string($response);
+            $result = IndexingService::parseResponse($response);
           }
 
           // Delete terms and author associated with the deleting node.
-          if (is_array($payload['others'])) {
+          if (is_array($payload['others'] ?? NULL)) {
             foreach ($payload['others'] as $ouri) {
               if (isset($ouri)) {
                 $response = $service->delete("<$ouri>");
@@ -76,7 +77,7 @@ class TriplestoreIndexJob extends JobTypeBase {
 
       }
 
-      if ($result['modified'] > 0 && $result['milliseconds'] > 0) {
+      if ($result && $result['modified'] > 0 && $result['milliseconds'] > 0) {
         return JobResult::success($response);
       }
       else {
