@@ -1,19 +1,21 @@
-name: Mirror and run GitLab CI
+# Mirrors release branches and tags to drupal.org with the shared workflow in
+# digitalutsc/reusable_workflows (gitlab-mirror.yml). The job fails if
+# drupal.org doesn't end up at the pushed commit. Needs the GITLAB_PASSWORD
+# repository secret (a drupal.org access token with write_repository).
+name: Mirror to drupal.org
 
-on: [push]
+on:
+  push:
+    branches: [ '[0-9]+.x', '[0-9]+.[0-9]+.x', '[0-9]+.x-[0-9]+.x' ]
+    tags: [ '*' ]
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v1
-    - name: Mirror + trigger CI
-      uses: SvanBoxel/gitlab-mirror-and-ci-action@master
-      with:
-        args: "https://git.drupalcode.org/project/triplestore_indexer"
-      env:
-        GITLAB_HOSTNAME: "git.drupal.org"
-        GITLAB_USERNAME: "project_66806_bot"
-        GITLAB_PASSWORD: ${{ secrets.GITLAB_PASSWORD }}
-        GITLAB_PROJECT_ID: "66806"
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  mirror:
+    uses: digitalutsc/reusable_workflows/.github/workflows/gitlab-mirror.yml@main
+    with:
+      drupal_project: triplestore_indexer
+      gitlab_username: project_66806_bot
+    secrets: inherit
