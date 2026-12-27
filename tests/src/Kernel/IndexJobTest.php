@@ -82,6 +82,50 @@ class IndexJobTest extends TriplestoreIndexerKernelTestBase {
   }
 
   /**
+   * A translated link is an IRI, while the term's label keeps its language.
+   */
+  public function testInsertTranslatedTermLink(): void {
+    $ids = [self::BASE_URL . '/taxonomy/term/3?_format=jsonld'];
+    $same_as = 'http://www.w3.org/2002/07/owl#sameAs';
+    $fields = [
+      $same_as => [
+        ['@language' => 'en', '@id' => 'https://example.org/terms/3'],
+        ['@id' => 'https://example.org/terms/4'],
+      ],
+      'http://www.w3.org/2000/01/rdf-schema#label' => [
+        ['@value' => 'Example', '@language' => 'en'],
+      ],
+    ];
+    $this->scriptResponses([
+      '/taxonomy/term/3?_format=jsonld' => ['body' => $this->jsonld($ids, $fields)],
+    ]);
+    $this->service->responses = [self::MODIFIED];
+
+    $result = $this->process([
+      'nid' => 3,
+      'type' => 'taxonomy_term',
+      'action' => 'insert',
+    ]);
+
+    $this->assertSame(Job::STATE_SUCCESS, $result->getState());
+    unset($fields[$same_as][0]['@language']);
+    $this->assertSame([['post', $this->jsonld($ids, $fields)]], $this->service->calls);
+  }
+
+  /**
+   * Leave a document alone when JSON decoding would round another value.
+   */
+  public function testTermWithLargeInteger(): void {
+    $jsonld = '{"@graph":[{"@id":"urn:term:3","urn:link":[{"@id":"urn:ref:3","@language":"en"}],"urn:count":[{"@value":123456789012345678901}]}]}';
+    $this->scriptResponses(['_format=jsonld' => ['body' => $jsonld]]);
+    $this->service->responses = [self::MODIFIED];
+
+    $this->process(['nid' => 3, 'type' => 'taxonomy_term', 'action' => 'insert']);
+
+    $this->assertSame([['post', $jsonld]], $this->service->calls);
+  }
+
+  /**
    * An insert that changes nothing fails, so it is retried.
    */
   public function testInsertUnmodified(): void {
